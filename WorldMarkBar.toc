@@ -1,0 +1,8 @@
+## Interface: 110100
+## Title: WorldMarkBar (WMB)
+## Notes: Unified bar for World Markers (ground flags) and Raid Target Marks.
+## Author: Vobbbb
+## Version: 1.0.0
+## SavedVariables: WorldMarkBarDB
+
+WorldMarkBar.lua
