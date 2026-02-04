@@ -24,6 +24,8 @@ local defaults = {
     locked = false,
     shown = true,
     showClearButton = true,
+    showReadyCheck = true,
+    showPull = true,
     mode = "F",
     minimap = { hide = false },
 }
@@ -63,6 +65,8 @@ local function BuildFlagPlaceMacro(id) return string.format("/wm %d", id) end
 local function BuildFlagClearAllMacro() return "/cwm 0" end
 local function BuildMarkSetMacro(id) return string.format("/tm [@target,exists] %d", id) end
 local function BuildMarkClearMacro() return "/tm [@target,exists] 0" end
+local function BuildReadyCheckMacro() return "/readycheck" end
+local function BuildPullMacro() return "/pull 15" end
 
 local frame = CreateFrame("Frame", "WorldMarkBarFrame", UIParent, "BackdropTemplate")
 frame:SetFrameStrata("MEDIUM")
@@ -108,6 +112,8 @@ dragHandle:SetScript("OnMouseUp", function(_, btn) if btn == "LeftButton" then S
 local buttons = {}
 local switchButton = nil
 local clearButton = nil
+local readyCheckButton = nil
+local pullButton = nil
 
 local function CreateSecureButton(name)
     local b = CreateFrame("Button", name, frame, "SecureActionButtonTemplate")
@@ -195,6 +201,16 @@ local function ApplyModeToButtons()
             clearButton.clearText:SetText("X")
         end
     end
+
+    if readyCheckButton then
+        readyCheckButton:SetAttribute("macrotext", BuildReadyCheckMacro())
+        readyCheckButton.tooltipText = "Ready Check"
+    end
+
+    if pullButton then
+        pullButton:SetAttribute("macrotext", BuildPullMacro())
+        pullButton.tooltipText = "Pull 15s"
+    end
 end
 
 local function ToggleMode()
@@ -207,7 +223,11 @@ local function ToggleMode()
 end
 
 local function Layout()
-    local count = 1 + 1 + #BUTTONS + (WorldMarkBarDB.showClearButton and 1 or 0)
+    local count = 1 + 1 + #BUTTONS 
+    if WorldMarkBarDB.showClearButton then count = count + 1 end
+    if WorldMarkBarDB.showReadyCheck then count = count + 1 end
+    if WorldMarkBarDB.showPull then count = count + 1 end
+
     local size, pad, fp = WorldMarkBarDB.size, WorldMarkBarDB.padding, WorldMarkBarDB.framePadding
 
     frame:SetSize(fp*2 + (count * size) + ((count - 1) * pad), fp*2 + size)
@@ -217,6 +237,42 @@ local function Layout()
     dragHandle:SetSize(size, size)
     dragHandle:ClearAllPoints()
     dragHandle:SetPoint("LEFT", frame, "LEFT", fp, 0)
+
+    local prev = dragHandle
+
+    if WorldMarkBarDB.showReadyCheck then
+        if not readyCheckButton then
+            readyCheckButton = CreateSecureButton("WorldMarkBarReadyCheckButton")
+            local tex = readyCheckButton:CreateTexture(nil, "ARTWORK")
+            tex:SetPoint("TOPLEFT", readyCheckButton, "TOPLEFT", 4, -4)
+            tex:SetPoint("BOTTOMRIGHT", readyCheckButton, "BOTTOMRIGHT", -4, 4)
+            tex:SetTexture("Interface/AddOns/WorldMarkBar/media/readycheck_marks")
+        end
+        readyCheckButton:SetSize(size, size)
+        readyCheckButton:ClearAllPoints()
+        readyCheckButton:SetPoint("LEFT", prev, "RIGHT", pad, 0)
+        readyCheckButton:Show()
+        prev = readyCheckButton
+    elseif readyCheckButton then
+        readyCheckButton:Hide()
+    end
+
+    if WorldMarkBarDB.showPull then
+        if not pullButton then
+            pullButton = CreateSecureButton("WorldMarkBarPullButton")
+            local tex = pullButton:CreateTexture(nil, "ARTWORK")
+            tex:SetPoint("TOPLEFT", pullButton, "TOPLEFT", 4, -4)
+            tex:SetPoint("BOTTOMRIGHT", pullButton, "BOTTOMRIGHT", -4, 4)
+            tex:SetTexture("Interface/AddOns/WorldMarkBar/media/clock_marks")
+        end
+        pullButton:SetSize(size, size)
+        pullButton:ClearAllPoints()
+        pullButton:SetPoint("LEFT", prev, "RIGHT", pad, 0)
+        pullButton:Show()
+        prev = pullButton
+    elseif pullButton then
+        pullButton:Hide()
+    end
 
     if not switchButton then
         switchButton = CreateSecureButton("WorldMarkBarSwitchButton")
@@ -231,9 +287,8 @@ local function Layout()
 
     switchButton:SetSize(size, size)
     switchButton:ClearAllPoints()
-    switchButton:SetPoint("LEFT", dragHandle, "RIGHT", pad, 0)
-
-    local prev = switchButton
+    switchButton:SetPoint("LEFT", prev, "RIGHT", pad, 0)
+    prev = switchButton
 
     for i, id in ipairs(BUTTONS) do
         local b = buttons[i]
