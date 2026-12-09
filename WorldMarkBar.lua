@@ -1,4 +1,5 @@
 local ADDON_NAME = ...
+local ASSET_PATH = "Interface/AddOns/" .. ADDON_NAME .. "/"
 WorldMarkBarDB = WorldMarkBarDB or {}
 
 local function ApplyDefaults(db, def)
@@ -26,11 +27,14 @@ local defaults = {
     showClearButton = true,
     showReadyCheck = true,
     showPull = true,
+    pullSeconds = 15,
     mode = "F",
+    orientation = "horizontal",
     minimap = { hide = false },
 }
 
 local BUTTONS = {1,2,3,4,5,6,7,8}
+local PULL_DURATIONS = {5, 10, 15, 30}
 
 local ICON_TEXTURE = "Interface/TargetingFrame/UI-RaidTargetingIcons"
 local ICON_COORDS = {
@@ -61,13 +65,6 @@ local function ApplyIcon(tex, iconId)
     tex:SetTexCoord(c[1], c[2], c[3], c[4])
 end
 
-local function BuildFlagPlaceMacro(id) return string.format("/wm %d", id) end
-local function BuildFlagClearAllMacro() return "/cwm 0" end
-local function BuildMarkSetMacro(id) return string.format("/tm [@target,exists] %d", id) end
-local function BuildMarkClearMacro() return "/tm [@target,exists] 0" end
-local function BuildReadyCheckMacro() return "/readycheck" end
-local function BuildPullMacro() return "/pull 15" end
-
 local frame = CreateFrame("Frame", "WorldMarkBarFrame", UIParent, "BackdropTemplate")
 frame:SetFrameStrata("MEDIUM")
 frame:SetClampedToScreen(true)
@@ -85,7 +82,7 @@ dragHandle:RegisterForDrag("LeftButton")
 local handleIcon = dragHandle:CreateTexture(nil, "ARTWORK")
 handleIcon:SetPoint("TOPLEFT", dragHandle, "TOPLEFT", 4, -4)
 handleIcon:SetPoint("BOTTOMRIGHT", dragHandle, "BOTTOMRIGHT", -4, 4)
-handleIcon:SetTexture("Interface/AddOns/WorldMarkBar/media/drag")
+handleIcon:SetTexture(ASSET_PATH .. "media/drag")
 dragHandle.icon = handleIcon
 
 local function SavePosition()
@@ -95,7 +92,7 @@ local function SavePosition()
 end
 
 local function StartMove()
-    if WorldMarkBarDB.locked then return end
+    if WorldMarkBarDB.locked or InCombatLockdown() then return end
     frame:StartMoving()
 end
 
@@ -110,15 +107,20 @@ dragHandle:SetScript("OnMouseDown", function(_, btn) if btn == "LeftButton" then
 dragHandle:SetScript("OnMouseUp", function(_, btn) if btn == "LeftButton" then StopMove() end end)
 
 local buttons = {}
+local orientationButton
 local switchButton = nil
 local clearButton = nil
 local readyCheckButton = nil
 local pullButton = nil
 
-local function CreateSecureButton(name)
-    local b = CreateFrame("Button", name, frame, "SecureActionButtonTemplate")
-    b:RegisterForClicks("AnyUp")
-    b:SetAttribute("type", "macro")
+local function CreateBarButton(name, secure)
+    local b = CreateFrame("Button", name, frame, secure and "SecureActionButtonTemplate" or nil)
+    if secure then
+        -- SecureActionButtonTemplate selects one phase using ActionButtonUseKeyDown.
+        b:RegisterForClicks("AnyDown", "AnyUp")
+    else
+        b:RegisterForClicks("LeftButtonUp")
+    end
 
     local bg = b:CreateTexture(nil, "BACKGROUND")
     bg:SetAllPoints(b)
@@ -137,6 +139,41 @@ local function CreateSecureButton(name)
     return b
 end
 
+local function CanStartGroupCheck()
+    if not IsInGroup() then
+        print("WMB: Join a group first.")
+        return false
+    end
+    if not UnitIsGroupLeader("player") and not UnitIsGroupAssistant("player") then
+        print("WMB: This action requires the group leader or a raid assistant.")
+        return false
+    end
+    return true
+end
+
+local function UpdatePullTooltip(button)
+    button.tooltipText = ("Left click: Pull in %d seconds\nRight click: Choose duration"):format(WorldMarkBarDB.pullSeconds)
+end
+
+local function OnPullClick(button, mouseButton)
+    if mouseButton == "RightButton" then
+        GameTooltip:Hide()
+        MenuUtil.CreateContextMenu(button, function(_, menu)
+            menu:CreateTitle("Pull duration")
+            for _, seconds in ipairs(PULL_DURATIONS) do
+                menu:CreateRadio(("%d seconds"):format(seconds), function(duration)
+                    return WorldMarkBarDB.pullSeconds == duration
+                end, function(duration)
+                    WorldMarkBarDB.pullSeconds = duration
+                    UpdatePullTooltip(button)
+                end, seconds)
+            end
+        end)
+    elseif CanStartGroupCheck() and not C_PartyInfo.DoCountdown(WorldMarkBarDB.pullSeconds) then
+        print("WMB: The game could not start the group countdown.")
+    end
+end
+
 local function GetMode()
     return (WorldMarkBarDB.mode == "M") and "M" or "F"
 end
@@ -147,10 +184,10 @@ local function UpdateSwitchVisual()
 
     if switchButton.modeIcon then
         if mode == "F" then
-            switchButton.modeIcon:SetTexture("Interface/AddOns/WorldMarkBar/media/mode_flags")
+            switchButton.modeIcon:SetTexture(ASSET_PATH .. "media/mode_flags")
             switchButton.tooltipText = "Modo: Flags\nClick: Swap to Marks"
         else
-            switchButton.modeIcon:SetTexture("Interface/AddOns/WorldMarkBar/media/mode_marks")
+            switchButton.modeIcon:SetTexture(ASSET_PATH .. "media/mode_marks")
             switchButton.tooltipText = "Modo: Marks\nClick: Swap to Flags"
         end
     end
@@ -171,45 +208,40 @@ local function UpdateIconsForMode()
 end
 
 local function ApplyModeToButtons()
+    if InCombatLockdown() then return end
+
     local mode = GetMode()
     UpdateSwitchVisual()
     UpdateIconsForMode()
 
-    if InCombatLockdown() then return end
-
     for i, id in ipairs(BUTTONS) do
         local b = buttons[i]
         if b then
+            b:SetAttribute("*type1", mode == "F" and "worldmarker" or "raidtarget")
+            b:SetAttribute("*type2", mode == "F" and "worldmarker" or nil)
+            b:SetAttribute("marker", id)
+            b:SetAttribute("*action1", mode == "F" and "set" or "toggle")
+            b:SetAttribute("*action2", mode == "F" and "clear" or nil)
             if mode == "F" then
-                b:SetAttribute("macrotext", BuildFlagPlaceMacro(id))
-                b.tooltipText = ("F: Put flag on floor %d"):format(id)
+                b.tooltipText = "Left click: Select a flag, then click the ground\nRight click: Remove this flag"
             else
-                b:SetAttribute("macrotext", BuildMarkSetMacro(id))
                 b.tooltipText = ("M: put mark on target %d"):format(id)
             end
         end
     end
 
     if clearButton then
+        local flags = mode == "F"
+        clearButton:SetAttribute("*type1", not flags and "raidtarget" or nil)
+        clearButton:SetAttribute("*type2", flags and "worldmarker" or "raidtarget")
+        clearButton:SetAttribute("*action1", "clear")
+        -- With no marker ID on the right click, worldmarker clear removes all flags.
+        clearButton:SetAttribute("*action2", flags and "clear" or "clear-all")
         if mode == "F" then
-            clearButton:SetAttribute("macrotext", BuildFlagClearAllMacro())
-            clearButton.tooltipText = "F: Remove all flags"
-            clearButton.clearText:SetText("X")
+            clearButton.tooltipText = "Left click: Remove the first active flag (outside combat)\nRight click: Remove all flags"
         else
-            clearButton:SetAttribute("macrotext", BuildMarkClearMacro())
-            clearButton.tooltipText = "M: Remove mark from target"
-            clearButton.clearText:SetText("X")
+            clearButton.tooltipText = "Left click: Remove the mark from your target\nRight click: Remove all target marks"
         end
-    end
-
-    if readyCheckButton then
-        readyCheckButton:SetAttribute("macrotext", BuildReadyCheckMacro())
-        readyCheckButton.tooltipText = "Ready Check"
-    end
-
-    if pullButton then
-        pullButton:SetAttribute("macrotext", BuildPullMacro())
-        pullButton.tooltipText = "Pull 15s"
     end
 end
 
@@ -222,60 +254,65 @@ local function ToggleMode()
     ApplyModeToButtons()
 end
 
-local function Layout()
-    local count = 1 + 1 + #BUTTONS 
+local function Layout(orientation)
+    if InCombatLockdown() then
+        if orientation then print("WMB: Change the bar orientation after combat.") end
+        return
+    end
+    WorldMarkBarDB.orientation = orientation or WorldMarkBarDB.orientation
+
+    local count = 3 + #BUTTONS
     if WorldMarkBarDB.showClearButton then count = count + 1 end
     if WorldMarkBarDB.showReadyCheck then count = count + 1 end
     if WorldMarkBarDB.showPull then count = count + 1 end
 
     local size, pad, fp = WorldMarkBarDB.size, WorldMarkBarDB.padding, WorldMarkBarDB.framePadding
+    local vertical = WorldMarkBarDB.orientation == "vertical"
+    local length = fp * 2 + count * size + (count - 1) * pad
+    local thickness = fp * 2 + size
 
-    frame:SetSize(fp*2 + (count * size) + ((count - 1) * pad), fp*2 + size)
+    frame:SetSize(vertical and thickness or length, vertical and length or thickness)
     frame:ClearAllPoints()
     frame:SetPoint(WorldMarkBarDB.point, UIParent, WorldMarkBarDB.relativePoint, WorldMarkBarDB.x, WorldMarkBarDB.y)
 
     dragHandle:SetSize(size, size)
     dragHandle:ClearAllPoints()
-    dragHandle:SetPoint("LEFT", frame, "LEFT", fp, 0)
+    if vertical then
+        dragHandle:SetPoint("TOP", frame, "TOP", 0, -fp)
+    else
+        dragHandle:SetPoint("LEFT", frame, "LEFT", fp, 0)
+    end
 
     local prev = dragHandle
-
-    if WorldMarkBarDB.showReadyCheck then
-        if not readyCheckButton then
-            readyCheckButton = CreateSecureButton("WorldMarkBarReadyCheckButton")
-            local tex = readyCheckButton:CreateTexture(nil, "ARTWORK")
-            tex:SetPoint("TOPLEFT", readyCheckButton, "TOPLEFT", 4, -4)
-            tex:SetPoint("BOTTOMRIGHT", readyCheckButton, "BOTTOMRIGHT", -4, 4)
-            tex:SetTexture("Interface/AddOns/WorldMarkBar/media/readycheck_marks")
+    local function StackButton(button)
+        button:SetSize(size, size)
+        button:ClearAllPoints()
+        if vertical then
+            button:SetPoint("TOP", prev, "BOTTOM", 0, -pad)
+        else
+            button:SetPoint("LEFT", prev, "RIGHT", pad, 0)
         end
-        readyCheckButton:SetSize(size, size)
-        readyCheckButton:ClearAllPoints()
-        readyCheckButton:SetPoint("LEFT", prev, "RIGHT", pad, 0)
-        readyCheckButton:Show()
-        prev = readyCheckButton
-    elseif readyCheckButton then
-        readyCheckButton:Hide()
+        button:Show()
+        prev = button
     end
 
-    if WorldMarkBarDB.showPull then
-        if not pullButton then
-            pullButton = CreateSecureButton("WorldMarkBarPullButton")
-            local tex = pullButton:CreateTexture(nil, "ARTWORK")
-            tex:SetPoint("TOPLEFT", pullButton, "TOPLEFT", 4, -4)
-            tex:SetPoint("BOTTOMRIGHT", pullButton, "BOTTOMRIGHT", -4, 4)
-            tex:SetTexture("Interface/AddOns/WorldMarkBar/media/clock_marks")
-        end
-        pullButton:SetSize(size, size)
-        pullButton:ClearAllPoints()
-        pullButton:SetPoint("LEFT", prev, "RIGHT", pad, 0)
-        pullButton:Show()
-        prev = pullButton
-    elseif pullButton then
-        pullButton:Hide()
+    if not orientationButton then
+        orientationButton = CreateBarButton("WorldMarkBarOrientationButton")
+        local label = orientationButton:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        label:SetPoint("CENTER")
+        orientationButton.label = label
+        orientationButton:SetScript("OnClick", function()
+            local nextOrientation = WorldMarkBarDB.orientation == "vertical" and "horizontal" or "vertical"
+            Layout(nextOrientation)
+            GameTooltip:Hide()
+        end)
     end
+    orientationButton.label:SetText(vertical and "V" or "H")
+    orientationButton.tooltipText = vertical and "Switch to horizontal layout" or "Switch to vertical layout"
+    StackButton(orientationButton)
 
     if not switchButton then
-        switchButton = CreateSecureButton("WorldMarkBarSwitchButton")
+        switchButton = CreateBarButton("WorldMarkBarSwitchButton")
 
         local icon = switchButton:CreateTexture(nil, "ARTWORK")
         icon:SetPoint("TOPLEFT", switchButton, "TOPLEFT", 4, -4)
@@ -285,15 +322,12 @@ local function Layout()
         switchButton:SetScript("OnClick", ToggleMode)
     end
 
-    switchButton:SetSize(size, size)
-    switchButton:ClearAllPoints()
-    switchButton:SetPoint("LEFT", prev, "RIGHT", pad, 0)
-    prev = switchButton
+    StackButton(switchButton)
 
-    for i, id in ipairs(BUTTONS) do
+    for i = 1, #BUTTONS do
         local b = buttons[i]
         if not b then
-            b = CreateSecureButton("WorldMarkBarButton"..i)
+            b = CreateBarButton("WorldMarkBarButton"..i, true)
             buttons[i] = b
 
             local icon = b:CreateTexture(nil, "ARTWORK")
@@ -302,31 +336,76 @@ local function Layout()
             b.icon = icon
         end
 
-        b:SetSize(size, size)
-        b:ClearAllPoints()
-        b:SetPoint("LEFT", prev, "RIGHT", pad, 0)
-        b:Show()
-        prev = b
+        StackButton(b)
     end
 
     if WorldMarkBarDB.showClearButton then
         if not clearButton then
-            clearButton = CreateSecureButton("WorldMarkBarClearButton")
+            clearButton = CreateBarButton("WorldMarkBarClearButton", true)
+            clearButton:SetScript("PreClick", function(self, mouseButton)
+                if mouseButton ~= "LeftButton" or GetMode() ~= "F" or InCombatLockdown() then return end
+                for _, id in ipairs(BUTTONS) do
+                    local active = IsRaidMarkerActive(id)
+                    if not issecretvalue(active) and active then
+                        self:SetAttribute("*marker1", id)
+                        self:SetAttribute("*type1", "worldmarker")
+                        break
+                    end
+                end
+            end)
+            clearButton:SetScript("PostClick", function(self, mouseButton)
+                if mouseButton ~= "LeftButton" or GetMode() ~= "F" or InCombatLockdown() then return end
+                self:SetAttribute("*type1", nil)
+                self:SetAttribute("*marker1", nil)
+            end)
             local fs = clearButton:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
             fs:SetPoint("CENTER")
             fs:SetText("X")
-            clearButton.clearText = fs
         end
-        clearButton:SetSize(size, size)
-        clearButton:ClearAllPoints()
-        clearButton:SetPoint("LEFT", prev, "RIGHT", pad, 0)
-        clearButton:Show()
+        StackButton(clearButton)
     elseif clearButton then
         clearButton:Hide()
     end
 
+    if WorldMarkBarDB.showReadyCheck then
+        if not readyCheckButton then
+            readyCheckButton = CreateBarButton("WorldMarkBarReadyCheckButton")
+            readyCheckButton.tooltipText = "Ready Check"
+            readyCheckButton:SetScript("OnClick", function()
+                if CanStartGroupCheck() then C_PartyInfo.DoReadyCheck() end
+            end)
+            local tex = readyCheckButton:CreateTexture(nil, "ARTWORK")
+            tex:SetPoint("TOPLEFT", readyCheckButton, "TOPLEFT", 4, -4)
+            tex:SetPoint("BOTTOMRIGHT", readyCheckButton, "BOTTOMRIGHT", -4, 4)
+            tex:SetTexture(ASSET_PATH .. "media/readycheck_marks")
+        end
+        StackButton(readyCheckButton)
+    elseif readyCheckButton then
+        readyCheckButton:Hide()
+    end
+
+    if WorldMarkBarDB.showPull then
+        if not pullButton then
+            pullButton = CreateBarButton("WorldMarkBarPullButton")
+            pullButton:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+            UpdatePullTooltip(pullButton)
+            pullButton:SetScript("OnClick", OnPullClick)
+            local tex = pullButton:CreateTexture(nil, "ARTWORK")
+            tex:SetPoint("TOPLEFT", pullButton, "TOPLEFT", 4, -4)
+            tex:SetPoint("BOTTOMRIGHT", pullButton, "BOTTOMRIGHT", -4, 4)
+            tex:SetTexture(ASSET_PATH .. "media/clock_marks")
+        end
+        StackButton(pullButton)
+    elseif pullButton then
+        pullButton:Hide()
+    end
+
     ApplyModeToButtons()
-    if WorldMarkBarDB.shown then frame:Show() else frame:Hide() end
+end
+
+local function ApplyVisibility()
+    if InCombatLockdown() then return end
+    frame:SetShown(WorldMarkBarDB.shown)
 end
 
 local function SetupMinimapIcon()
@@ -338,12 +417,12 @@ local function SetupMinimapIcon()
     local broker = LDB:NewDataObject("WorldMarkBar", {
         type = "launcher",
         text = "WMB",
-        icon = "Interface/AddOns/WorldMarkBar/WorldMarkBar",
+        icon = ASSET_PATH .. "WorldMarkBar.tga",
 
         OnClick = function(_, button)
             if button == "LeftButton" then
                 WorldMarkBarDB.shown = not WorldMarkBarDB.shown
-                if WorldMarkBarDB.shown then frame:Show() else frame:Hide() end
+                ApplyVisibility()
             elseif button == "RightButton" then
                 WorldMarkBarDB.locked = not WorldMarkBarDB.locked
                 print("WMB:", WorldMarkBarDB.locked and "Locked" or "Unlocked")
@@ -373,10 +452,12 @@ SlashCmdList["WORLDMARKBAR"] = function(msg)
         print("WMB: Unlocked")
     elseif msg == "hide" then
         WorldMarkBarDB.shown = false
-        frame:Hide()
+        ApplyVisibility()
     elseif msg == "show" then
         WorldMarkBarDB.shown = true
-        frame:Show()
+        ApplyVisibility()
+    elseif msg == "horizontal" or msg == "vertical" then
+        Layout(msg)
     elseif msg == "f" or msg == "flag" or msg == "flags" then
         if InCombatLockdown() then
             print("WMB: Can't swap on combat mode.")
@@ -406,6 +487,7 @@ SlashCmdList["WORLDMARKBAR"] = function(msg)
         print("  /wmb show | hide")
         print("  /wmb lock | unlock")
         print("  /wmb f | m")
+        print("  /wmb horizontal | vertical")
         print("  /wmb minimap")
     end
 end
@@ -417,9 +499,13 @@ ev:SetScript("OnEvent", function(_, event, name)
     if event == "ADDON_LOADED" then
         if name ~= ADDON_NAME then return end
         WorldMarkBarDB = ApplyDefaults(WorldMarkBarDB, defaults)
-        Layout()
+        local duration = tonumber(WorldMarkBarDB.pullSeconds)
+        WorldMarkBarDB.pullSeconds = tContains(PULL_DURATIONS, duration) and duration or defaults.pullSeconds
+        if not InCombatLockdown() then Layout() end
+        ApplyVisibility()
         SetupMinimapIcon()
     elseif event == "PLAYER_REGEN_ENABLED" then
-        ApplyModeToButtons()
+        if not switchButton then Layout() end
+        ApplyVisibility()
     end
 end)
